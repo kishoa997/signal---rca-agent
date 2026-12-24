@@ -1,0 +1,233 @@
+{
+  "what": "Sales drop in sales_daily caused by load_sales_job rejecting rows after a schema change.",
+  "where": "orders_raw -> load_sales_job",
+  "why": "Upstream table orders_raw renamed 'amount' to 'order_amount'. load_sales_job rejected 455 of 500 rows because 'amount' was NULL.",
+  "confidence": {
+    "score": 100,
+    "level": "High",
+    "reason": "Schema change precedes rejection spike (30), SQL + logs + job_runs prove column rename mechanism (40), other 3 causes ruled out (30).",
+    "timing_points": 30,
+    "mechanism_points": 40,
+    "ruled_out_points": 30
+  },
+  "evidence": [
+    {
+      "tool": "get_recent_changes",
+      "query_or_source": "window=60m",
+      "finding": "Renamed column 'amount' -> 'order_amount' in orders_raw"
+    },
+    {
+      "tool": "run_select_query",
+      "query_or_source": "SELECT batch_id, COUNT(*) AS sample_rows, SUM(CASE WHEN amount IS NULL THEN 1 ELSE 0 END) AS null_amount_rows, SUM(CASE WHEN order_amount IS NOT NULL THEN 1 ELSE 0 END) AS order_amount_rows FROM orders_raw GROUP BY batch_id ORDER BY MAX(created_at) DESC",
+      "finding": "orders_raw latest batch has null_amount_rows=5, order_amount_rows=5"
+    },
+    {
+      "tool": "get_job_runs",
+      "query_or_source": "load_sales_job",
+      "finding": "rows_read=500, rows_written=45, rows_rejected=455"
+    },
+    {
+      "tool": "read_logs",
+      "query_or_source": "load_sales_job (60m)",
+      "finding": "SchemaMismatch: rejected 455/500 rows because required column 'amount' is NULL/missing (found 'order_amount')."
+    }
+  ],
+  "ruled_out": [
+    {
+      "cause": "Failed load job",
+      "reason": "load_sales_job status is SUCCESS (not FAILED)."
+    },
+    {
+      "cause": "Duplicate batch load",
+      "reason": "sales_daily batch load_count = 1."
+    },
+    {
+      "cause": "Real drop in upstream orders",
+      "reason": "orders_raw still received 500 rows, but 455 were rejected."
+    }
+  ],
+  "unknowns": [],
+  "investigation_id": "inv-d9dbe64d",
+  "created_at": "2026-12-24T15:58:52.783751Z",
+  "mode": "deterministic_fallback",
+  "trigger_signal": {
+    "signal_id": "sig-sales_daily-row_rejection_pct",
+    "detected_at": "2026-12-24T15:58:52.759155Z",
+    "metric": "row_rejection_pct",
+    "table": "load_sales_job",
+    "expected_value": 0.0,
+    "observed_value": 91.0,
+    "z_score": 91.0,
+    "pct_delta": 0.0,
+    "severity": "CRITICAL",
+    "summary": "row_rejection_pct: observed 91.0% vs baseline 0.0% (+0.0%, z=91.0)"
+  },
+  "possible_causes": [
+    "Failed load job (job stopped with an error)",
+    "Renamed/changed column (schema change causing row rejections)",
+    "Duplicate batch load (same batch loaded twice)",
+    "Real drop in upstream orders (business change, no system fault)"
+  ],
+  "steps": [
+    {
+      "step_number": 1,
+      "phase": "OBSERVE_AND_DETECT",
+      "action": "Received abnormal signal 'sig-sales_daily-row_rejection_pct' on table 'load_sales_job'",
+      "reasoning": "metric=row_rejection_pct, expected=0.0, observed=91.0, time=2026-12-24T15:58:52.759155+00:00. Listed 4 candidate causes.",
+      "tool_called": "observe_anomalies",
+      "tool_output_summary": "row_rejection_pct: observed 91.0% vs baseline 0.0% (+0.0%, z=91.0)",
+      "timestamp": "2026-12-24T15:58:52.774955Z"
+    },
+    {
+      "step_number": 2,
+      "phase": "INVESTIGATE",
+      "action": "Checked lineage for 'load_sales_job' to find upstream jobs and tables",
+      "reasoning": "Identified upstream job(s): ['load_sales_job']",
+      "tool_called": "get_lineage",
+      "tool_output_summary": "Found 4 related nodes",
+      "timestamp": "2026-12-24T15:58:52.775172Z"
+    },
+    {
+      "step_number": 3,
+      "phase": "INVESTIGATE",
+      "action": "Checked recent job runs for 'load_sales_job' to separate failed jobs from row rejections/duplicates",
+      "reasoning": "Latest run status=SUCCESS, read=500, written=45, rejected=455",
+      "tool_called": "get_job_runs",
+      "tool_output_summary": "Retrieved 6 job run(s)",
+      "timestamp": "2026-12-24T15:58:52.775366Z"
+    },
+    {
+      "step_number": 4,
+      "phase": "INVESTIGATE",
+      "action": "Read recent logs for 'load_sales_job' (60m window)",
+      "reasoning": "Inspected 2 log line(s) for error/rejection/retry signatures.",
+      "tool_called": "read_logs",
+      "tool_output_summary": "SchemaMismatch: rejected 455/500 rows because required column 'amount' is NULL/missing (found 'order_amount').",
+      "timestamp": "2026-12-24T15:58:52.775423Z"
+    },
+    {
+      "step_number": 5,
+      "phase": "INVESTIGATE",
+      "action": "Checked recent code, schema, and settings changes (60m window)",
+      "reasoning": "Found 1 recent change event(s) to correlate timing.",
+      "tool_called": "get_recent_changes",
+      "tool_output_summary": "Renamed column 'amount' -> 'order_amount' in orders_raw",
+      "timestamp": "2026-12-24T15:58:52.775460Z"
+    },
+    {
+      "step_number": 6,
+      "phase": "INVESTIGATE",
+      "action": "Ran read-only SQL SELECT on sales_daily to check batch load counts and duplicates",
+      "reasoning": "Verifying whether a batch was loaded multiple times or rows were missing.",
+      "tool_called": "run_select_query",
+      "tool_output_summary": "Returned 10 batch group(s)",
+      "timestamp": "2026-12-24T15:58:52.778912Z"
+    },
+    {
+      "step_number": 7,
+      "phase": "INVESTIGATE",
+      "action": "Ran read-only SQL SELECT on orders_raw to inspect upstream null 'amount' vs 'order_amount'",
+      "reasoning": "Separating schema column rename from legitimate upstream order volume drop.",
+      "tool_called": "run_select_query",
+      "tool_output_summary": "Returned 10 upstream batch summary row(s)",
+      "timestamp": "2026-12-24T15:58:52.782746Z"
+    },
+    {
+      "step_number": 8,
+      "phase": "DIAGNOSE",
+      "action": "Diagnosed 'orders_raw -> load_sales_job' — Confidence: 100/100 (High)",
+      "reasoning": "Upstream table orders_raw renamed 'amount' to 'order_amount'. load_sales_job rejected 455 of 500 rows because 'amount' was NULL.",
+      "tool_called": null,
+      "tool_output_summary": null,
+      "timestamp": "2026-12-24T15:58:52.783685Z"
+    }
+  ],
+  "read_only_audit": [
+    {
+      "timestamp": "2026-12-24T15:58:52.773088Z",
+      "tool_name": "observe_anomalies",
+      "target_system": "rule-based-detector",
+      "access_mode": "READ_ONLY",
+      "operation": "READ anomaly_signals",
+      "params": {},
+      "status": "ALLOWED",
+      "note": "Verified read-only execution"
+    },
+    {
+      "timestamp": "2026-12-24T15:58:52.775113Z",
+      "tool_name": "get_lineage",
+      "target_system": "lineage-catalog-ro",
+      "access_mode": "READ_ONLY",
+      "operation": "READ lineage table=load_sales_job",
+      "params": {
+        "table_name": "load_sales_job"
+      },
+      "status": "ALLOWED",
+      "note": "Verified read-only execution"
+    },
+    {
+      "timestamp": "2026-12-24T15:58:52.775315Z",
+      "tool_name": "get_job_runs",
+      "target_system": "load_sales_job",
+      "access_mode": "READ_ONLY",
+      "operation": "READ job_runs job=load_sales_job limit=6",
+      "params": {
+        "job_name": "load_sales_job",
+        "limit": 6
+      },
+      "status": "ALLOWED",
+      "note": "Verified read-only execution"
+    },
+    {
+      "timestamp": "2026-12-24T15:58:52.775404Z",
+      "tool_name": "read_logs",
+      "target_system": "load_sales_job",
+      "access_mode": "READ_ONLY",
+      "operation": "READ logs job=load_sales_job window=60m",
+      "params": {
+        "job_name": "load_sales_job",
+        "window_minutes": 60,
+        "limit": 30
+      },
+      "status": "ALLOWED",
+      "note": "Verified read-only execution"
+    },
+    {
+      "timestamp": "2026-12-24T15:58:52.775446Z",
+      "tool_name": "get_recent_changes",
+      "target_system": "change-log-ro",
+      "access_mode": "READ_ONLY",
+      "operation": "READ changes window=60m",
+      "params": {
+        "window_minutes": 60
+      },
+      "status": "ALLOWED",
+      "note": "Verified read-only execution"
+    },
+    {
+      "timestamp": "2026-12-24T15:58:52.778890Z",
+      "tool_name": "run_select_query",
+      "target_system": "sqlite-warehouse-ro",
+      "access_mode": "READ_ONLY",
+      "operation": "SELECT batch_id, COUNT(*) / MAX(1, COUNT(DISTINCT region)) AS load_count, SUM(order_count) AS total_orders, SUM(total_sales) AS total_sales FROM sales_daily GROUP BY batch_id ORDER BY MAX(updated_at) ",
+      "params": {
+        "query": "SELECT batch_id, COUNT(*) / MAX(1, COUNT(DISTINCT region)) AS load_count, SUM(order_count) AS total_orders, SUM(total_sales) AS total_sales FROM sales_daily GROUP BY batch_id ORDER BY MAX(updated_at) DESC"
+      },
+      "status": "ALLOWED",
+      "note": "Verified read-only execution"
+    },
+    {
+      "timestamp": "2026-12-24T15:58:52.782710Z",
+      "tool_name": "run_select_query",
+      "target_system": "sqlite-warehouse-ro",
+      "access_mode": "READ_ONLY",
+      "operation": "SELECT batch_id, COUNT(*) AS sample_rows, SUM(CASE WHEN amount IS NULL THEN 1 ELSE 0 END) AS null_amount_rows, SUM(CASE WHEN order_amount IS NOT NULL THEN 1 ELSE 0 END) AS order_amount_rows FROM order",
+      "params": {
+        "query": "SELECT batch_id, COUNT(*) AS sample_rows, SUM(CASE WHEN amount IS NULL THEN 1 ELSE 0 END) AS null_amount_rows, SUM(CASE WHEN order_amount IS NOT NULL THEN 1 ELSE 0 END) AS order_amount_rows FROM orders_raw GROUP BY batch_id ORDER BY MAX(created_at) DESC"
+      },
+      "status": "ALLOWED",
+      "note": "Verified read-only execution"
+    }
+  ],
+  "read_only_verified": true
+}
